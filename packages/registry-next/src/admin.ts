@@ -3,6 +3,7 @@
 import { Hono } from "hono";
 import type { Sql } from "postgres";
 import { z } from "zod";
+import { ArchiveRefused, importArchive } from "./archive.ts";
 import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
 import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
 import { connect } from "./db.ts";
@@ -17,7 +18,8 @@ import { poll } from "./poll.ts";
 import { ASSIGNMENTS } from "./record.ts";
 import { normArch } from "./dcf.ts";
 import {
-  IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, recordBinaryChecks, status, statusSnapshot, syncAssignments,
+  IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, isArchived, recordBinaryChecks, status, statusSnapshot,
+  syncAssignments,
 } from "./store.ts";
 
 const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
@@ -160,6 +162,21 @@ admin.post("/import-legacy", async (c) => {
   if (limit > 50) return c.json({ error: "limit must be 0..50" }, 400);
   const r = await importLegacy(c.env, sql, v.bioc_version, { limit, after: c.req.query("after") || undefined });
   return c.json({ ...r, written: await write(c.env, sql, "touched" in r ? r.touched : []) });
+});
+
+// One repository of an archived release (up to 3.22), its metadata only, from its VIEWS file
+// (archive.ts); looped by hand over versions and repositories (README).
+admin.post("/import-archive", async (c) => {
+  const sql = c.get("sql"), bioc_version = c.req.query("bioc_version") ?? "", repo = c.req.query("repo") ?? "";
+  const v = await biocVersion(sql, bioc_version);
+  if (!v || !isArchived(v.bioc_version) || !(REPOS as readonly string[]).includes(repo))
+    return c.json({ error: `bioc_version must be a known release up to 3.22 and repo one of ${REPOS.join(", ")}` }, 400);
+  try {
+    return c.json(await importArchive(c.env, sql, v.bioc_version, repo));
+  } catch (e) {
+    if (e instanceof ArchiveRefused) return c.json({ error: e.message }, 409);
+    throw e;
+  }
 });
 
 // Rewrite one repository's files from the database, e.g. after a change to how they are rendered,

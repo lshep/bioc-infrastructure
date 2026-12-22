@@ -450,6 +450,57 @@ create table assignments (
       "alter table publications validate constraint publications_origin_check",
     ],
   },
+  {
+    id: "0020_archive_packages",
+    sql: `
+-- The VIEWS file of each repository of the archived releases, up to 3.22 (archive.ts, #302). The
+-- file itself is in cas/. sha256 is null where bioconductor.org has no VIEWS for the repository.
+create table archive_views (
+  bioc_version text not null references bioc_versions,
+  repo         text not null check (repo in ('bioc', 'data/annotation', 'data/experiment', 'workflows', 'books')),
+  source_url   text not null,
+  sha256       text references cas_objects,
+  imported_at  timestamptz not null default now(),   -- when it was read, not when anything was published
+  primary key (bioc_version, repo)
+);
+-- One row per VIEWS record. A release can list a package in two repositories, and one file lists
+-- a package at two versions, so neither is an error and every record is kept.
+create table archive_packages (
+  bioc_version text not null,
+  repo         text not null,
+  package      text not null,
+  version      text not null,
+  description  jsonb not null,                       -- the record's fields, as parseDcf returns them
+  primary key (bioc_version, package, repo, version),
+  foreign key (bioc_version, repo) references archive_views
+);
+create index archive_packages_package on archive_packages (package);
+
+-- When a version was, or is due to be, released; null until config.yaml's release_dates says.
+alter table bioc_versions add column released date;
+
+-- What each release listed, archived or not: the one place to ask questions across releases. One
+-- row per archive record, and per current publication from 3.23 on. has_source: there is a source
+-- tarball of that version (for an archived release, VIEWS names one). VIEWS keeps the records of
+-- packages removed during a release, without a source.ver, so listed is not installable. It is
+-- compared by file name, within the package's records, because one file (greengenes13.5MgDb in 3.5
+-- and 3.6) puts the newer version's source.ver on the older one's record.
+create view release_packages as
+select a.bioc_version, a.repo, a.package, a.version, 'archive' as origin,
+  coalesce(max(a.description->>'source.ver') over (partition by a.bioc_version, a.repo, a.package)
+    = 'src/contrib/' || a.package || '_' || a.version || '.tar.gz', false) as has_source,
+  a.description->>'MD5sum' as md5, a.description->>'git_url' as git_url,
+  a.description->>'git_branch' as git_branch, a.description->>'git_last_commit' as git_commit, a.description
+from archive_packages a
+union all
+select p.bioc_version, p.repo, p.package, p.version, p.origin, true,
+  c.md5, v.git_url, v.git_branch, v.git_commit, v.description
+from publications p
+join package_versions v on v.src_sha256 = p.src_sha256
+join cas_objects c on c.sha256 = p.src_sha256
+where p.superseded_at is null;
+`,
+  },
 ];
 
 // Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an

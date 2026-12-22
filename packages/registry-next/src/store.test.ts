@@ -87,6 +87,21 @@ test("parseBiocConfig: an unmapped version takes its R line from the two-version
   assert.throws(() => parseBiocConfig("release_version: 3.1\ndevel_version: 3.2\n"), /no r_ver_for_bioc_ver/);
 });
 
+test("release dates are read month first; an impossible one is skipped, and a known one is kept", async () => {
+  const dates = `release_dates: # old info
+  "3.22": "4/7/2025"
+  "3.23": "04/29/2026"
+  "3.24": "11/31/2026"
+release_last_built_dates:
+  "3.25": "1/1/2026"
+`;
+  assert.deepEqual(parseBiocConfig(CONFIG + dates).released, { "3.22": "2025-04-07", "3.23": "2026-04-29" });
+  await setBiocVersions(sql, CONFIG + dates);
+  await setBiocVersions(sql, CONFIG);
+  assert.deepEqual((await db.sql`select bioc_version, released::text from bioc_versions where released is not null
+    order by 1`).map((r) => [r.bioc_version, r.released]), [["3.22", "2025-04-07"], ["3.23", "2026-04-29"]]);
+});
+
 test("setBiocVersions moves the roles so exactly release and devel hold them", async () => {
   await setBiocVersions(sql, CONFIG);
   const roles = async () => Object.fromEntries((await biocVersions(sql)).map((v) => [v.bioc_version, v.role]));
@@ -341,6 +356,7 @@ test("migrations 0018 and 0019: the Worker of before goes on publishing on them,
     await pub("a");
     await run("1");
     const [first, online] = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.id === "0018_publish_pushed_builds"));
+    const upto = MIGRATIONS.slice(0, MIGRATIONS.indexOf(online) + 1);
     const checks = async () => (await old.sql`select convalidated as v from pg_constraint
       where conname in ('build_runs_outcome_check', 'publications_origin_check')`).map((r) => r.v);
     await migrate(old.sql, MIGRATIONS.slice(0, MIGRATIONS.indexOf(first) + 1));
@@ -352,15 +368,15 @@ test("migrations 0018 and 0019: the Worker of before goes on publishing on them,
 
     // 0019 goes on under the Worker's own locks, and after a call that died in it.
     await old.sql`update publications set build_id = '1-1' where package in ('a', 'b')`;
-    await assert.rejects(migrate(old.sql), { code: "23505" });
+    await assert.rejects(migrate(old.sql, upto), { code: "23505" });
     assert.equal((await old.sql`select indisvalid as v from pg_index where indexrelid = 'publications_build'::regclass`)[0].v, false);
     await old.sql`update publications set build_id = null`;
-    assert.deepEqual(await migrate(old.sql), [online.id]);
+    assert.deepEqual(await migrate(old.sql, upto), [online.id]);
     assert.equal((await old.sql`select indisvalid as v from pg_index where indexrelid = 'publications_build'::regclass`)[0].v, true);
     assert.deepEqual(await checks(), [true, true]);
     assert.ok(online.online!.every((s) => /\bconcurrently\b|\bvalidate constraint\b/.test(s)));
     await pub("c");
-    assert.deepEqual(await migrate(old.sql), []);
+    assert.deepEqual(await migrate(old.sql, upto), []);
   } finally {
     await old.close();
   }
