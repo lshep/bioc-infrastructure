@@ -188,7 +188,7 @@ test("gate: a clean first publication propagates and every rule reports", () => 
   assert.equal(d.propagate, true);
   assert.deepEqual(d.archs, ["linux"]);
   assert.deepEqual(rules(d), {
-    "build-status": true, families: true, bioccheck: true, "version-parse": true,
+    "build-status": true, "source-check": true, bioccheck: true, "version-parse": true,
     "version-gate": true, deps: true,
   });
   assert.deepEqual(approved, ["msdata"]);
@@ -233,9 +233,23 @@ test("gate: the r-universe wave config lets a passing same-version build replace
   assert.equal(rejectedRule(again), "version-gate");
 });
 
-test("gate: families need a passing job on the gating R line; bioccheck is advisory unless configured", () => {
+test("gate: source-check is R CMD check on Linux x86_64 on the gating R line; bioccheck is advisory unless configured", () => {
   const wrongR = cand({ jobs: [{ config: "linux-x86_64", r: "4.7.0", check: "OK" }] });
-  assert.equal(rejectedRule(gate([wrongR], GATE_CFG, {}).decisions.msdata), "families");
+  assert.equal(rejectedRule(gate([wrongR], GATE_CFG, {}).decisions.msdata), "source-check");
+  const decide = (jobs: { config: string; r?: string; check?: string }[]) => gate([cand({ jobs })], GATE_CFG, {}).decisions.msdata;
+  // Linux failed: no source propagates, whatever the other platforms say.
+  const lxErr = decide([{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" },
+    { config: "windows-release-x86_64", r: "4.6.2", check: "OK" }, { config: "macos-release-arm64", r: "4.6.2", check: "OK" }]);
+  assert.equal(rejectedRule(lxErr), "source-check");
+  assert.match(lxErr.reasons.find((r) => r.rule === "source-check")!.detail!, /linux-release-x86_64 ERROR/);
+  // Linux passed: the source propagates though Windows failed.
+  const winErr = decide([{ config: "linux-release-x86_64", r: "4.6.2", check: "WARNING" },
+    { config: "windows-release-x86_64", r: "4.6.2", check: "ERROR" }]);
+  assert.equal(winErr.propagate, true);
+  assert.deepEqual(winErr.archs, ["linux"]);
+  // The source job only builds the tarball, and arm64 checks no source of x86_64's.
+  for (const jobs of [[{ config: "source", r: "4.6.2", check: "OK" }], [{ config: "linux-release-arm64", r: "4.6.2", check: "OK" }]])
+    assert.match(decide(jobs).reasons.find((r) => r.rule === "source-check")!.detail!, /no Linux x86_64 check on R 4\.6/);
   const bcErr = cand({ jobs: [...LINUX_OK, { config: "bioc-checks", check: "ERROR" }] });
   assert.equal(gate([bcErr], GATE_CFG, {}).decisions.msdata.propagate, true);
   assert.equal(rejectedRule(gate([bcErr], { ...GATE_CFG, bioccheck: "blocking" }, {}).decisions.msdata), "bioccheck");
@@ -269,15 +283,20 @@ test("gate: deps rule is the wave fixpoint, ordered dependency-first, and blocks
   assert.equal(both.decisions.IRanges.propagate, true);
 });
 
-test("binaryArtifacts keeps only successful builds of the version, for passing families or wasm", () => {
+test("binaryArtifacts keeps each binary of the version on its own check, on the gating R line only", () => {
   const a = binaryArtifacts("P", "1.0", [
     { os: "win", r: "4.6.1", version: "1.0", status: "success", fileid: "x/a" },
-    { os: "mac", r: "4.6.1", version: "1.0", status: "success", fileid: "x/b" },
+    { os: "mac", r: "4.6.1", version: "1.0", status: "success", check: "NOTE", fileid: "x/b" },
     { os: "wasm", r: "4.6.0", version: "1.0", status: "success", fileid: "x/c" },
     { os: "win", r: "4.6.1", version: "0.9", status: "success", fileid: "x/d" },
     { os: "win", r: "4.6.1", version: "1.0", status: "success" },
-  ], ["win"]);
-  assert.deepEqual(a.map((x) => [x.sha256, x.file]), [["a", "P_1.0.zip"], ["c", "P_1.0.tar.gz"]]);
+    { os: "win", r: "4.5.3", version: "1.0", status: "success", fileid: "x/e" },
+    { os: "win", r: "4.7.0", version: "1.0", status: "success", fileid: "x/f" },
+    { os: "linux", r: "4.6.2", version: "1.0", status: "failure", check: "ERROR", fileid: "x/g" },
+    { os: "linux", r: "4.6.2", version: "1.0", status: "success", check: "ERROR", fileid: "x/h" },
+    { os: "linux", r: undefined, version: "1.0", status: "success", fileid: "x/i" },
+  ], "4.6");
+  assert.deepEqual(a.map((x) => [x.sha256, x.file]), [["a", "P_1.0.zip"], ["b", "P_1.0.tgz"], ["c", "P_1.0.tar.gz"]]);
 });
 
 test("gateInputFromStaged: bioc-build's linux job and BiocCheck in the r-universe job shape", () => {

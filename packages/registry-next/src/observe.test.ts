@@ -119,8 +119,9 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
       git_commit_at: "2026-11-24T10:20:56.000Z" },
   });
   assert.deepEqual(c.binaries, [{ os: "linux", r_minor: "4.6", arch: "arm64", distro: "", filename: "new_2.0.tar.gz", sha256: "1".repeat(64),
-    check: null, built_at: null, build_url: null }],
-    "the win binary's family did not pass");
+    check: null, built_at: null, build_url: null }, { os: "win", r_minor: "4.6", arch: "", distro: "", filename: "new_2.0.zip",
+    sha256: "2".repeat(64), check: null, built_at: null, build_url: null }],
+    "each binary on its own check: the win build passed though no win job says so");
   assert.deepEqual(c.meta, { vignettes: [{ filename: "v.html", title: "V" }], devurl: "https://github.com/someone/new",
     bioccheck: { error: 0, warning: 1, note: 2 } });
   // Only versions the version rule let in are recorded: steady and broken sit at their published

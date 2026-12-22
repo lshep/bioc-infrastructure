@@ -164,7 +164,7 @@ export function planWave(
         bioc_version, repo, repo_by: by, package: name, version: r.Version!, desc: describe(r),
         src_sha256: r._sha256!, size: r._filesize ?? null,
         bioccheck: r._jobs?.find((j) => j.config === "bioc-checks")?.check ?? null,
-        archs, binaries: binaryArtifacts(name, r.Version!, r._binaries, archs).map(binaryIn),
+        archs, binaries: binaryArtifacts(name, r.Version!, r._binaries, r_minor).map(binaryIn),
         git: {
           git_url: r.RemoteUrl ?? null, git_branch: r.RemoteRef ?? null, git_commit: r.RemoteSha ?? null,
           git_commit_at: commitAt(r._commit?.time),
@@ -172,8 +172,9 @@ export function planWave(
         meta: metaOf(r),
       };
     });
-    // Binaries a published version gained since (the current registry's topUpBinaries):
-    // additive only, so a filled slot is never replaced and a passed family never withdrawn.
+    // Binaries a published version gained since (the current registry's topUpBinaries), each on its
+    // own check and the gating R line: additive only, so a filled slot is never replaced and a
+    // passed family never withdrawn. A slot filled here stops serving an older version's (repoRows).
     const topups: TopUp[] = [];
     // A new classification of a published version moves it, as a top-up.
     for (const r of recs.values()) {
@@ -184,7 +185,7 @@ export function planWave(
       const archs = GATE_FAMILIES.filter((f) => cur.archs.includes(f) || passing.includes(f));
       const have = new Set(cur.slots);
       const add: BinaryIn[] = [];
-      for (const b of binaryArtifacts(r.Package!, cur.version, r._binaries, archs).map(binaryIn)) {
+      for (const b of binaryArtifacts(r.Package!, cur.version, r._binaries, r_minor).map(binaryIn)) {
         if (have.has(slot(b))) continue;
         have.add(slot(b));
         add.push(b);
